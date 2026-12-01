@@ -611,6 +611,16 @@ Resources:
         AccessToken: minutes
         IdToken: minutes
         RefreshToken: days
+  StripeApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Stripe secret API key (test mode). Value set manually, never in git.
+      KmsKeyId: !Ref DataKey
+  StripeWebhookSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Stripe webhook signing secret. Value set manually after the endpoint exists.
+      KmsKeyId: !Ref DataKey
 Outputs:
   TransactionsTableName:
     Value: !Ref TransactionsTable
