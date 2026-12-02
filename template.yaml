@@ -437,15 +437,28 @@ Resources:
             fromAccountId:
               type: string
               minLength: 1
-              maxLength: 64 
-            toAccountId:  
-              type: string 
-              minLength: 1 
-              maxLength: 64 
-            amountCents: 
+              maxLength: 64
+            toAccountId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            amountCents:
               type: integer
               minimum: 1
-              maximum: 1000000 
+              maximum: 1000000
+        depositRequest:
+          type: object
+          required: [accountId, amountCents]
+          additionalProperties: false
+          properties:
+            accountId:
+              type: string
+              minLength: 1
+              maxLength: 64
+            amountCents:
+              type: integer
+              minimum: 100
+              maximum: 1000000
   DataKey:
     Type: AWS::KMS::Key
     Properties:
@@ -621,6 +634,73 @@ Resources:
     Properties:
       Description: Stripe webhook signing secret. Value set manually after the endpoint exists.
       KmsKeyId: !Ref DataKey
+  DepositsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: depositId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: depositId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  CreateDepositFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [api/create-deposit.ts]
+        Target: es2022
+        Format: cjs
+        Minify: false
+        Sourcemap: true
+    Properties:
+      CodeUri: src/
+      Handler: create-deposit.handler
+      Environment:
+        Variables:
+          DEPOSITS_TABLE: !Ref DepositsTable
+          STRIPE_API_KEY_SECRET_ARN: !Ref StripeApiKeySecret
+      Policies:
+        - Statement:
+          - Effect: Allow
+            Action: [dynamodb:PutItem, dynamodb:GetItem, dynamodb:UpdateItem]
+            Resource: !GetAtt DepositsTable.Arn
+          - Effect: Allow
+            Action: dynamodb:GetItem
+            Resource: !GetAtt AccountsTable.Arn
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref StripeApiKeySecret
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:DescribeKey]
+            Resource: !GetAtt DataKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService:
+                  - !Sub dynamodb.${AWS::Region}.amazonaws.com
+                  - !Sub secretsmanager.${AWS::Region}.amazonaws.com
+      Events:
+        CreateDeposit:
+          Type: Api
+          Properties:
+            RestApiId: !Ref PaymentsApi
+            Path: /deposits
+            Method: post
+            RequestParameters:
+              - method.request.header.Idempotency-Key:
+                  Required: true
+            RequestModel:
+              Model: depositRequest
+              Required: true
+              ValidateBody: true
+              ValidateParameters: true
 Outputs:
   TransactionsTableName:
     Value: !Ref TransactionsTable
@@ -638,3 +718,5 @@ Outputs:
     Value: !Sub https://${PaymentsApi}.execute-api.${AWS::Region}.amazonaws.com/dev
   TransactionsQueueUrl:
     Value: !Ref TransactionsQueue
+  DepositsTableName:
+    Value: !Ref DepositsTable
