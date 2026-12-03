@@ -14,6 +14,10 @@ Globals:
         ACCOUNTS_TABLE: !Ref AccountsTable
         NODE_OPTIONS: --enable-source-maps
         LEDGER_TABLE: !Ref LedgerTable
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email address that receives alarm notifications
 Resources:
   NotifyFunction:
     Type: AWS::Serverless::Function
@@ -790,6 +794,31 @@ Resources:
           Type: Schedule
           Properties:
             Schedule: rate(10 minutes)
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+  TransactionsDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-transactions-dlq-not-empty
+      AlarmDescription: A transfer message failed 5 times and is parked in the DLQ. Investigate before redriving.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt TransactionsDLQ.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
 Outputs:
   TransactionsTableName:
     Value: !Ref TransactionsTable
