@@ -20,10 +20,11 @@ const LEDGER_TABLE = requireEnv('LEDGER_TABLE');
 const ID_PATTERN = /^[0-9a-f]{64}$/;
 
 const DEBIT_ACCOUNT = 0;
+const CREDIT_ACCOUNT = 1;
 const MARK_COMPLETED = 4;
 
-type Outcome = 'COMPLETED' | 'FAILED_INSUFFICIENT_FUNDS' | 'ALREADY_PROCESSED';
-
+type FailureReason = 'INSUFFICIENT_FUNDS' | 'SOURCE_ACCOUNT_NOT_FOUND' | 'DESTINATION_ACCOUNT_NOT_FOUND';
+type Outcome = 'COMPLETED' | `FAILED_${FailureReason}` | 'ALREADY_PROCESSED';
 
 interface Transfer {
   transactionId: string;
@@ -109,6 +110,7 @@ async function settle(transactionId:string): Promise<Outcome>{
                             UpdateExpression: 'SET balanceCents  = balanceCents  - :amt',
                             ConditionExpression: 'balanceCents  >= :amt',
                             ExpressionAttributeValues: { ':amt': tx.amountCents },
+                            ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
                         },
                     },
                     // 1: give it to teh receiver, only if teh account exists 
@@ -149,7 +151,7 @@ async function settle(transactionId:string): Promise<Outcome>{
                             ConditionExpression: 'attribute_not_exists(transactionId)',
                         },
                     },
-                                        // 4: mark completed, only if still PENDING (the exactly-once guard)
+                    // 4: mark completed, only if still PENDING (the exactly-once guard)
                     {
                         Update: {
                             TableName: TRANSACTIONS_TABLE,
@@ -170,39 +172,51 @@ async function settle(transactionId:string): Promise<Outcome>{
         return 'COMPLETED';
     } catch (error) {
         if (!(error instanceof TransactionCanceledException)) throw error;
-        const codes = (error.CancellationReasons ?? []).map((r) => r.Code);
+        const reasons = error.CancellationReasons ?? [];
+        const codes = reasons.map((r) => r.Code);
 
-        // Check "already done" first: if it completed, the sender's balance
-        // is lower now, so the funds check may also fail.
+        // 1. Already settled: check first, a completed transfer also changed the balances
         if (codes[MARK_COMPLETED] === 'ConditionalCheckFailed') return 'ALREADY_PROCESSED';
-        if (codes[DEBIT_ACCOUNT] === 'ConditionalCheckFailed') return markFailed(transactionId, now);
 
-        log('error', {transactionId, cancellationReasons: codes})
-        throw error
+        // 2. Source account: missing, or not enough money
+        if (codes[DEBIT_ACCOUNT] === 'ConditionalCheckFailed') {
+            const reason: FailureReason = reasons[DEBIT_ACCOUNT]?.Item
+                ? 'INSUFFICIENT_FUNDS'
+                : 'SOURCE_ACCOUNT_NOT_FOUND';
+            return markFailed(transactionId, now, reason);
+        }
+
+        // 3. Destination account missing: a retry can never fix it
+        if (codes[CREDIT_ACCOUNT] === 'ConditionalCheckFailed') {
+            return markFailed(transactionId, now, 'DESTINATION_ACCOUNT_NOT_FOUND');
+        }
+
+        // 4. Everything else (TransactionConflict, ValidationError, ...): retry, then DLQ
+        log('error', { transactionId, cancellationReasons: codes });
+        throw error;
     }
 
 
     
 }
 
-async function markFailed(transactionId: string, now: string): Promise<Outcome> {
+async function markFailed(transactionId: string, now: string, reason: FailureReason): Promise<Outcome> {
     try {
-        await ddb.send(
-        new UpdateCommand({
+        await ddb.send(new UpdateCommand({
             TableName: TRANSACTIONS_TABLE,
             Key: { transactionId },
             UpdateExpression: 'SET #s = :failed, failureReason = :reason, settledAt = :now REMOVE openShard',
             ConditionExpression: '#s = :pending',
             ExpressionAttributeNames: { '#s': 'status' },
             ExpressionAttributeValues: {
-            ':failed': 'FAILED',
-            ':reason': 'INSUFFICIENT_FUNDS',
-            ':pending': 'PENDING',
-            ':now': now,
+                ':failed': 'FAILED',
+                ':pending': 'PENDING',
+                ':reason': reason,
+                ':now': now,
             },
-        }),
-        );
-        return 'FAILED_INSUFFICIENT_FUNDS';
+        }));
+        log('info', { transactionId, outcome: 'FAILED', failureReason: reason });
+        return `FAILED_${reason}`;
     } catch (error) {
         if (error instanceof ConditionalCheckFailedException) return 'ALREADY_PROCESSED';
         throw error;

@@ -12,11 +12,12 @@ const STALE_AFTER_SECONDS = Number(process.env.STALE_AFTER_SECONDS ?? '300');
 const RESWEEP_AFTER_SECONDS = Number(process.env.RESWEEP_AFTER_SECONDS ?? '900');
 const INDEX_NAME = 'OpenTransactions';
 const MAX_PER_RUN = 100;   // bound one run; the rest is picked up next run
-
+const MAX_SWEEPS = 3;      // after 3 re-sends, stop: the DLQ alarm has told a person
 interface StaleTransfer {
   transactionId: string;
   createdAt: string;
   lastSweptAt?: string;    // absent if never swept
+  sweepCount?: number;
 }
 
 export const handler = async (): Promise<void> => {
@@ -31,8 +32,17 @@ export const handler = async (): Promise<void> => {
     stale.push(...await findStale(openShardKey(shard), staleBefore, MAX_PER_RUN - stale.length));
   }
 
-  let requeued = 0, skipped = 0, failed = 0;
+  let requeued = 0, skipped = 0, failed = 0, gaveUp = 0;
   for (const tx of stale) {
+
+    // 2a. Give up: re-sending again won't help, a person must look (DLQ alarm)
+    if ((tx.sweepCount ?? 0) >= MAX_SWEEPS) {
+      gaveUp++;
+      log('error', 'sweep_gave_up', { transactionId: tx.transactionId, sweepCount: tx.sweepCount });
+      continue;
+    }
+
+
     // 2. Throttle: skip if re-sent less than RESWEEP_AFTER_SECONDS ago
     if (tx.lastSweptAt && tx.lastSweptAt >= resweepBefore) {
       skipped++;
@@ -66,21 +76,21 @@ export const handler = async (): Promise<void> => {
 
 // Query one shard for open transfers created before the cutoff
 async function findStale(shardKey: string, staleBefore: string, limit: number): Promise<StaleTransfer[]> {
-  const found: StaleTransfer[] = [];
-  let startKey: Record<string, unknown> | undefined;
-  do {
-    const res = await ddb.send(new QueryCommand({
-      TableName: TRANSACTIONS_TABLE,
-      IndexName: INDEX_NAME,
-      KeyConditionExpression: 'openShard = :shard AND createdAt < :staleBefore',
-      ExpressionAttributeValues: { ':shard': shardKey, ':staleBefore': staleBefore },
-      ProjectionExpression: 'transactionId, createdAt, lastSweptAt',
-      ExclusiveStartKey: startKey,
-    }));
-    found.push(...((res.Items ?? []) as StaleTransfer[]));
-    startKey = res.LastEvaluatedKey;
-  } while (startKey && found.length < limit);
-  return found.slice(0, limit);
+    const found: StaleTransfer[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+        const res = await ddb.send(new QueryCommand({
+            TableName: TRANSACTIONS_TABLE,
+            IndexName: INDEX_NAME,
+            KeyConditionExpression: 'openShard = :shard AND createdAt < :staleBefore',
+            ExpressionAttributeValues: { ':shard': shardKey, ':staleBefore': staleBefore },
+            ProjectionExpression: 'transactionId, createdAt, lastSweptAt, sweepCount',
+            ExclusiveStartKey: startKey,
+        }));
+        found.push(...((res.Items ?? []) as StaleTransfer[]));
+        startKey = res.LastEvaluatedKey;
+    } while (startKey && found.length < limit);
+    return found.slice(0, limit);
 }
 
 // Record that we re-sent it. Returns false if the transfer was no longer PENDING.
