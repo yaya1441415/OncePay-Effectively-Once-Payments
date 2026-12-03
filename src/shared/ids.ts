@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
 const SEPARATOR = '\u0000';// a character that can't appear in a user ID or key
+export const OPEN_SHARD_COUNT = 10;
+
 
 //fingerprints your sub+key
 export function transactionIdFor(userId: string, idempotencyKey: string): string {
@@ -9,14 +11,18 @@ export function transactionIdFor(userId: string, idempotencyKey: string): string
         .digest('hex')
 }
 
-export function openShardFor(transactionId: string): string {
-    const n = parseInt(transactionId.slice(0, 8), 16);
-    return `OPEN#${n % 10}`;
+export function openShardKey(shard: number): string {
+    return `OPEN#${shard}`;
 }
 
+export function openShardFor(transactionId: string): string {
+    const n = parseInt(transactionId.slice(0, 8), 16);
+    return openShardKey(n % OPEN_SHARD_COUNT);
+}
 
 export function payloadHashFor(fromAccountId: string, toAccountId: string, amountCents: number): string {
     return createHash('sha256')
         .update(JSON.stringify([fromAccountId, toAccountId, amountCents]))
         .digest('hex')
 }
+

@@ -747,6 +747,49 @@ Resources:
             Method: post
             Auth:  #turn off cognito for this one route strips can t log into cognito
               Authorizer: NONE
+  SweeperFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [sweeper/sweep-pending.ts]
+        Target: es2022
+        Format: cjs
+        Minify: false
+        Sourcemap: true
+    Properties:
+      CodeUri: src/
+      Handler: sweep-pending.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref TransactionsQueue
+          STALE_AFTER_SECONDS: '300'
+          RESWEEP_AFTER_SECONDS: '900'
+      Policies:
+        - Statement:
+          - Effect: Allow
+            Action: dynamodb:Query
+            Resource: !Sub '${TransactionsTable.Arn}/index/OpenTransactions'
+          - Effect: Allow
+            Action: dynamodb:UpdateItem
+            Resource: !GetAtt TransactionsTable.Arn
+          - Effect: Allow
+            Action: sqs:SendMessage
+            Resource: !GetAtt TransactionsQueue.Arn
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:GenerateDataKey]
+            Resource: !GetAtt DataKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService:
+                  - !Sub dynamodb.${AWS::Region}.amazonaws.com
+                  - !Sub sqs.${AWS::Region}.amazonaws.com
+      Events:
+        Every10Minutes:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
 Outputs:
   TransactionsTableName:
     Value: !Ref TransactionsTable
