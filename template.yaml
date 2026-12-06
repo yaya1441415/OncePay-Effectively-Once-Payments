@@ -18,7 +18,82 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Email address that receives alarm notifications
+
 Resources:
+  GetHistory:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [api/get-history.ts]
+        Target: es2022
+        Format: cjs
+        Minify: false
+        Sourcemap: true
+    Properties:
+      CodeUri: src/
+      Handler: get-history.handler
+      Policies:
+        - Statement:
+          - Effect: Allow
+            Action: dynamodb:Query #GET /accounts
+            Resource: !Sub '${LedgerTable.Arn}/index/ByAccount'
+          - Effect: Allow
+            Action: dynamodb:GetItem #GET /accounts/{id}
+            Resource: !GetAtt AccountsTable.Arn
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:DescribeKey]
+            Resource: !GetAtt DataKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+      Events:
+        GetHistory:
+          Type: Api
+          Properties:
+            RestApiId: !Ref PaymentsApi
+            Path: /accounts/{id}/history
+            Method: get
+  GetBalanceFunction:
+    Type: AWS::Serverless::Function
+    Metadata: # it tells sam build how to compile your ts
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [api/get-balance.ts]
+        Target: es2022
+        Format: cjs
+        Minify: false
+        Sourcemap: true
+    Properties:
+      CodeUri: src/
+      Handler: get-balance.handler
+      Policies:
+        - Statement:
+          - Effect: Allow
+            Action: dynamodb:Query #GET /accounts
+            Resource: !Sub '${AccountsTable.Arn}/index/ByOwner'
+          - Effect: Allow
+            Action: dynamodb:GetItem #GET /accounts/{id}
+            Resource: !GetAtt AccountsTable.Arn
+          - Effect: Allow
+            Action: [kms:Decrypt, kms:DescribeKey]
+            Resource: !GetAtt DataKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+      Events:
+        ListAccounts:
+          Type: Api
+          Properties:
+            RestApiId: !Ref PaymentsApi
+            Path: /accounts
+            Method: get
+        GetBalance:
+          Type: Api
+          Properties:
+            RestApiId: !Ref PaymentsApi #attaches to your existing API
+            Path: /accounts/{id}
+            Method: get
   NotifyFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -281,6 +356,10 @@ Resources:
       KmsMasterKeyId: !Ref DataKey
       KmsDataKeyReusePeriodSeconds: 300
       MessageRetentionPeriod: 1209600
+      RedriveAllowPolicy: #only the main queue may use this as its DLQ
+        redrivePermission: byQueue
+        sourceQueueArns: # built from the name: !GetAtt TransactionsQueue.Arn would be circular
+          - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-transactions
   OutboxPipeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -335,6 +414,7 @@ Resources:
   TransactionsQueue:
     Type: AWS::SQS::Queue
     Properties:
+      QueueName: !Sub ${AWS::StackName}-transactions #must match the ARN in the DLQ's RedriveAllowPolicy
       KmsMasterKeyId: !Ref DataKey #encrypts messages wth your key
       KmsDataKeyReusePeriodSeconds: 300 #sqs reuse key for 5 minlow cost
       MessageRetentionPeriod: 1209600 #keeps unprocessed mssg for 14 days.
@@ -819,6 +899,24 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertsTopic]
       OKActions: [!Ref AlertsTopic]
+  TransactionsQueuePolicy: 
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref TransactionsQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyPipeAndSweeperMaySend
+            Effect: Deny
+            Principal: '*'
+            Action: sqs:SendMessage
+            Resource: !GetAtt TransactionsQueue.Arn
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt OutboxPipeRole.Arn
+                  - !GetAtt SweeperFunctionRole.Arn
+
 Outputs:
   TransactionsTableName:
     Value: !Ref TransactionsTable

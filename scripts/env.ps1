@@ -56,8 +56,11 @@ function Login {
   $result = aws cognito-idp initiate-auth --region $REGION --auth-flow USER_PASSWORD_AUTH `
     --client-id $CLIENT_ID --auth-parameters "file://$file" --output json | ConvertFrom-Json
   Remove-Item $file
-  $global:AUTH = $result.AuthenticationResult
-  if ($AUTH.AccessToken) { 'Logged in. Token valid for 15 minutes.' } else { 'Login failed.' }
+  $global:AUTH = $result.AuthenticationResult.AccessToken
+  if ($global:AUTH) { 'Logged in. Token valid for 15 minutes.' } else { 'Login failed.' }
 }
 
 "Loaded: API=$API  SUB=$SUB"
+
+//yaya1@example.com
+//Yayayaya123?

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 
 const SEPARATOR = '\u0000';// a character that can't appear in a user ID or key
 export const OPEN_SHARD_COUNT = 10;
+const TRANSACTION_ID_PATTERN = /^[0-9a-f]{64}$/;
+
 
 
 //fingerprints your sub+key
@@ -24,5 +26,9 @@ export function payloadHashFor(fromAccountId: string, toAccountId: string, amoun
     return createHash('sha256')
         .update(JSON.stringify([fromAccountId, toAccountId, amountCents]))
         .digest('hex')
+}
+
+export function isValidTransactionId(id: string): boolean {
+    return TRANSACTION_ID_PATTERN.test(id)
 }
 
