@@ -41,11 +41,11 @@ test('toReal reverses toAlias', () => {
     assert.equal(real_id, 'acc-1234abcd-checking')
 })
 
-test('using toReal on a key that doesn\'t exist', () => {
+test('toReal returns undefined for an alias that was never issued', () => {
     const aliases  = new AliasMap()
-    
-    aliases.toAlias('acc-1234abcd-checking');    
-    const real = aliases.toReal('Acc-9')
+
+    aliases.toAlias('acc-1234abcd-checking'); // only ACC_1 exists
+    const real = aliases.toReal('ACC_99')
     
     assert.equal(real, undefined)
 })
