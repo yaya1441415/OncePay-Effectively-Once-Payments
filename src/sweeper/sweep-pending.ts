@@ -2,6 +2,7 @@ import { DynamoDBClient, ConditionalCheckFailedException } from '@aws-sdk/client
 import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { OPEN_SHARD_COUNT, openShardKey } from '../shared/ids';
+import { log } from '../shared/log';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sqs = new SQSClient({});
@@ -142,8 +143,4 @@ async function recordSweep(transactionId: string, nowIso: string): Promise<boole
     log('error', 'record_failed', { transactionId, error: (err as Error).name });
     return false;
   }
-}
-
-function log(level: 'info' | 'error', msg: string, fields: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level, msg, ...fields }));
 }

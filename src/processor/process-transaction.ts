@@ -11,6 +11,9 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
+import { requireEnv } from '../shared/env';
+import { log } from '../shared/log';
+
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
 const TRANSACTIONS_TABLE = requireEnv('TRANSACTIONS_TABLE');
@@ -42,11 +45,10 @@ export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
             
             
         } catch (error) {
-            console.log(JSON.stringify({
-                level: 'error',
+            log('error', 'message_failed', {
                 messageId: record.messageId,
                 error: error instanceof Error ? error.name : 'Unknown',
-            }));
+            });
             batchItemFailures.push({ itemIdentifier: record.messageId });
             
         }
@@ -59,7 +61,7 @@ async function ProcessRecord(record: SQSRecord): Promise<void> {
     const transactionId = parseTransactionId(record.body);
     const outcome = await settle(transactionId);
 
-    log('info', {
+    log('info', 'message_processed', {
         messageId: record.messageId,
         transactionId,
         outcome,
@@ -192,7 +194,7 @@ async function settle(transactionId:string): Promise<Outcome>{
         }
 
         // 4. Everything else (TransactionConflict, ValidationError, ...): retry, then DLQ
-        log('error', { transactionId, cancellationReasons: codes });
+        log('error', 'settlement_cancelled', { transactionId, cancellationReasons: codes });
         throw error;
     }
 
@@ -215,7 +217,7 @@ async function markFailed(transactionId: string, now: string, reason: FailureRea
                 ':now': now,
             },
         }));
-        log('info', { transactionId, outcome: 'FAILED', failureReason: reason });
+        log('info', 'transfer_failed', { transactionId, outcome: 'FAILED', failureReason: reason });
         return `FAILED_${reason}`;
     } catch (error) {
         if (error instanceof ConditionalCheckFailedException) return 'ALREADY_PROCESSED';
@@ -230,16 +232,6 @@ function namedError(name: string): Error {
   const error = new Error(name);
   error.name = name;
   return error;
-}
-
-function log(level: 'info' | 'error', fields: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level, ...fields }));
-}
-
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
 }
 
 function toTransfer(item: Record<string, unknown>): Transfer {

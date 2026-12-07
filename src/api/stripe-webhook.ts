@@ -13,6 +13,7 @@ import {
   GetCommand,
   TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
+import { log } from "../shared/log";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const secrets = new SecretsManagerClient({});
@@ -263,14 +264,6 @@ function reply(statusCode: number, body: unknown): APIGatewayProxyResult {
     },
     body: JSON.stringify(body),
   };
-}
-
-function log(
-  level: "info" | "warn" | "error",
-  msg: string,
-  fields: Record<string, unknown>,
-): void {
-  console.log(JSON.stringify({ level, msg, ...fields }));
 }
 
 function verifySignature(

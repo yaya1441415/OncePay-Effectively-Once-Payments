@@ -2,6 +2,7 @@ import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { transactionIdFor, openShardFor, payloadHashFor } from '../shared/ids';
+import { log } from '../shared/log';
 
 //POST /transactions ("send money")
 
@@ -86,7 +87,7 @@ async function createTransaction(event: APIGatewayProxyEvent): Promise<APIGatewa
             Item: item,
             ConditionExpression: 'attribute_not_exists(transactionId)',
         }));
-        log('transaction_created', transactionId)
+        log('info', 'transaction_created', { transactionId })
         return reply(202, toResponse(item))
     }catch(error) {
         if ((error as Error).name !== 'ConditionalCheckFailedException') throw error;
@@ -101,10 +102,10 @@ async function createTransaction(event: APIGatewayProxyEvent): Promise<APIGatewa
     if(!existing) throw new Error('Conditional write failed but the transaction was not found') 
     
     if(existing.payloadHash !== payloadHash) {
-        log('idempotency_key_reused', transactionId);
+        log('info', 'idempotency_key_reused', { transactionId });
         return reply(422, { message: 'This Idempotency-Key was already used with a different request' });
     }
-    log('duplicate_suppressed', transactionId);
+    log('info', 'duplicate_suppressed', { transactionId });
     return reply(202, toResponse(existing), { 'Idempotent-Replayed': 'true' });
 }
 
@@ -129,10 +130,6 @@ function reply(statusCode: number, body: unknown, headers: Record<string, string
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   };
-}
-
-function log(msg: string, transactionId: string) {
-  console.log(JSON.stringify({ level: 'INFO', msg, transactionId }));
 }
 
 

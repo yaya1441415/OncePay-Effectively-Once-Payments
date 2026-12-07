@@ -4,6 +4,8 @@ import Stripe from 'stripe';
 import { DynamoDBClient, ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+import { requireEnv } from '../shared/env';
+import { log } from '../shared/log';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const secrets = new SecretsManagerClient({});
@@ -43,7 +45,7 @@ export async function handler(event: APIGatewayProxyEvent): Promise<APIGatewayPr
     try {
         return await createDeposit(event);
     } catch (error) {
-        log('error', { error: error instanceof Error ? error.name : 'Unknown' });
+        log('error', 'deposit_request_failed', { error: error instanceof Error ? error.name : 'Unknown' });
         return json(500, { message: 'Internal error' });
     }
 }
@@ -140,7 +142,7 @@ async function createDeposit(event: APIGatewayProxyEvent): Promise<APIGatewayPro
             if (!(error instanceof ConditionalCheckFailedException)) throw error;
             
         }
-    log('info', { depositId, paymentIntentId: intent.id, replayed })
+    log('info', 'deposit_intent_ready', { depositId, paymentIntentId: intent.id, replayed })
     return json(
         201, 
         { depositId, paymentIntentId: intent.id, clientSecret: intent.client_secret, status: intent.status },
@@ -148,20 +150,10 @@ async function createDeposit(event: APIGatewayProxyEvent): Promise<APIGatewayPro
     );
 }
 //Helpers
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
-}
-
 function namedError(name: string): Error {
   const error = new Error(name);
   error.name = name;
   return error;
-}
-
-function log(level: 'info' | 'error', fields: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level, ...fields }));
 }
 
 function json(statusCode: number, body: unknown, headers: Record<string, string> = {}): APIGatewayProxyResult {

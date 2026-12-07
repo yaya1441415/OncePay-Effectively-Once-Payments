@@ -1,5 +1,7 @@
 import type { EventBridgeEvent } from 'aws-lambda';
 import { S3Client, PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
+import { requireEnv } from '../shared/env';
+import { log } from '../shared/log';
 
 
 
@@ -59,10 +61,10 @@ export const handler = async (
                 ChecksumAlgorithm: 'SHA256', // Object Lock buckets require an integrity checksum
             }),
         );
-        log('info', { eventId: detail.eventId, outcome: 'RECORDED', key })
+        log('info', 'audit_recorded', { eventId: detail.eventId, outcome: 'RECORDED', key })
     } catch(error) {
         if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 412) {
-            log('info', { eventId: detail.eventId, outcome: 'ALREADY_RECORDED', key });
+            log('info', 'audit_already_recorded', { eventId: detail.eventId, outcome: 'ALREADY_RECORDED', key });
             return;
         }
         throw error;
@@ -75,14 +77,4 @@ function namedError(name: string): Error {
   const error = new Error(name);
   error.name = name;
   return error;
-}
-
-function log(level: 'info' | 'error', fields: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level, ...fields }));
-}
-
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
 }

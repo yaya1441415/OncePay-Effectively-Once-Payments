@@ -1,6 +1,8 @@
 import type { EventBridgeEvent } from 'aws-lambda';
 import { DynamoDBClient, ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { requireEnv } from '../shared/env';
+import { log } from '../shared/log';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const PROCESSED_EVENTS_TABLE = requireEnv('PROCESSED_EVENTS_TABLE');
@@ -35,7 +37,7 @@ export const handler = async (
   if (!(await claim(recordId))) {
     const existing = await getRecord(recordId);
     if (existing?.state === 'DONE') {
-      log('info', { eventId: detail.eventId, outcome: 'ALREADY_NOTIFIED' });
+      log('info', 'notify_already_sent', { eventId: detail.eventId, outcome: 'ALREADY_NOTIFIED' });
       return;
     }
     // Another delivery is working on it right now: fail, so it's retried later
@@ -47,7 +49,7 @@ export const handler = async (
 
   // 3. Mark done
   await markDone(recordId);
-  log('info', { eventId: detail.eventId, outcome: 'NOTIFIED' });
+  log('info', 'notify_sent', { eventId: detail.eventId, outcome: 'NOTIFIED' });
 };
 
 async function claim(recordId: string): Promise<boolean> {
@@ -102,21 +104,11 @@ function sendNotification(detail: TransferSettled): void {
     detail.status === 'COMPLETED'
       ? `You sent ${amount} to ${detail.toAccountId}.`
       : `Your transfer of ${amount} to ${detail.toAccountId} was declined.`;
-  log('info', { notification: { to: detail.ownerId, idempotencyKey: detail.eventId, message } });
+  log('info', 'notification_sent', { notification: { to: detail.ownerId, idempotencyKey: detail.eventId, message } });
 }
 
 function namedError(name: string): Error {
   const error = new Error(name);
   error.name = name;
   return error;
-}
-
-function log(level: 'info' | 'error', fields: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level, ...fields }));
-}
-
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
 }
