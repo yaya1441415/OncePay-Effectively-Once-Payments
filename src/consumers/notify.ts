@@ -3,6 +3,7 @@ import { DynamoDBClient, ConditionalCheckFailedException } from '@aws-sdk/client
 import { DynamoDBDocumentClient, PutCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { requireEnv } from '../shared/env';
 import { log } from '../shared/log';
+import { namedError } from '../shared/errors';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const PROCESSED_EVENTS_TABLE = requireEnv('PROCESSED_EVENTS_TABLE');
@@ -107,8 +108,3 @@ function sendNotification(detail: TransferSettled): void {
   log('info', 'notification_sent', { notification: { to: detail.ownerId, idempotencyKey: detail.eventId, message } });
 }
 
-function namedError(name: string): Error {
-  const error = new Error(name);
-  error.name = name;
-  return error;
-}

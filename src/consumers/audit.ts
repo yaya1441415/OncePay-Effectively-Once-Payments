@@ -2,6 +2,7 @@ import type { EventBridgeEvent } from 'aws-lambda';
 import { S3Client, PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import { requireEnv } from '../shared/env';
 import { log } from '../shared/log';
+import { namedError } from '../shared/errors';
 
 
 
@@ -73,8 +74,3 @@ export const handler = async (
 
 
 // HELPERS
-function namedError(name: string): Error {
-  const error = new Error(name);
-  error.name = name;
-  return error;
-}

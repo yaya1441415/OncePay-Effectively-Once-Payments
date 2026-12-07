@@ -13,6 +13,7 @@ import {
 
 import { requireEnv } from '../shared/env';
 import { log } from '../shared/log';
+import { namedError } from '../shared/errors';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -228,12 +229,6 @@ async function markFailed(transactionId: string, now: string, reason: FailureRea
 
 
 // Helpers
-function namedError(name: string): Error {
-  const error = new Error(name);
-  error.name = name;
-  return error;
-}
-
 function toTransfer(item: Record<string, unknown>): Transfer {
   const { transactionId, status, fromAccountId, toAccountId, amountCents } = item;
   if (
