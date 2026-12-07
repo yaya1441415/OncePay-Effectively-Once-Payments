@@ -1,10 +1,9 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { ddb } from '../ddb';
 import { AliasMap } from '../aliases';
 import { ToolErrorBase } from './types';
 
 
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ACCOUNTS_TABLE  = process.env.ACCOUNTS_TABLE;
 if (!ACCOUNTS_TABLE) {
   throw new Error('Missing required environment variable: ACCOUNTS_TABLE');

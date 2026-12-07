@@ -1,10 +1,9 @@
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { ddb } from '../ddb';
 import { isValidTransactionId } from '../../shared/ids';
 import { AliasMap } from '../aliases';
 // it takes transactionId and returns a smalle cleaned up object 
 //not the reaw DynamoDB item
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
 const TRANSACTIONS_TABLE = process.env.TRANSACTIONS_TABLE
 if(!TRANSACTIONS_TABLE ) { //Fail Fast Envirnement Initialization
     throw new Error('Missing required envirnement variabels: TRANSACTIONS_TABLE')    
