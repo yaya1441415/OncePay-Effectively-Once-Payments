@@ -2,6 +2,7 @@ import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { ddb } from '../ddb';
 import { isValidTransactionId } from '../../shared/ids';
 import { AliasMap } from '../aliases';
+import { ageSecondsFrom } from './age';
 // it takes transactionId and returns a smalle cleaned up object 
 //not the reaw DynamoDB item
 const TRANSACTIONS_TABLE = process.env.TRANSACTIONS_TABLE
@@ -30,7 +31,7 @@ type TransactionItem = {
 
 type TransactionView = Omit<TransactionItem, 'sweepCount' | 'fromAccountId' | 'toAccountId'> & {
     sweepCount: number;
-    ageSeconds: number;
+    ageSeconds: number | null;
     fromAccount: string;
     toAccount: string;
 };
@@ -68,12 +69,8 @@ export async function get_transaction(transactionId:string, aliases: AliasMap): 
             transactionId,
         };
     }
-    const parsedData = Date.parse(item.createdAt)
-    const ageSeconds = Number.isNaN(parsedData)
-        ? 0
-        : Math.max(0, Math.floor((Date.now()-parsedData) / 1000));
     
-    
+
     //trimmed View
     return {
         transactionId: item.transactionId,
@@ -83,7 +80,7 @@ export async function get_transaction(transactionId:string, aliases: AliasMap): 
         fromAccount: aliases.toAlias(item.fromAccountId),
         toAccount: aliases.toAlias(item.toAccountId),
         createdAt: item.createdAt,
-        ageSeconds: Math.floor((Date.now() - Date.parse(item.createdAt)) / 1000),
+        ageSeconds: ageSecondsFrom(item.createdAt, Date.now()),
         sweepCount: item.sweepCount ?? 0,
         lastSweptAt: item.lastSweptAt,
     }
