@@ -39,6 +39,9 @@ jobs:
 
       - name: Type check
         run: npx tsc --noEmit
+      
+      - name: Unit tests
+        run: npm test
 
       - name: Set up AWS SAM CLI
         uses: aws-actions/setup-sam@v2
