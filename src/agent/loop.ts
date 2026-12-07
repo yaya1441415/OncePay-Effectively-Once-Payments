@@ -93,6 +93,7 @@ export async function runAgent(question: string, modelId: string, aliases:AliasM
                 const check = tool.validate(use.input, ctx)
                 if(check.ok) return finish('diagnosed', { diagnosis: check.diagnosis });
                 if (correctionsLeft === 0) return finish('invalid_diagnosis', {detail: check.reason});
+                console.warn(JSON.stringify({ msg: 'agent_diagnosis_rejected', step: steps, reason: check.reason }));
                 correctionsLeft--;
                 results.push(errorResult(use.toolUseId, 'INVALID_DIAGNOSIS', check.reason));
                 continue;

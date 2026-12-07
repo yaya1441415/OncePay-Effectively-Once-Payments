@@ -1,8 +1,27 @@
 # OncePay: effectively-once payments on AWS
 
-A serverless payments API that moves each transfer's money **once**, even when clients retry, queues deliver the same message twice, or a function crashes halfway.
+[![CI](https://github.com/yaya1441415/OncePay-Effectively-Once-Payments/actions/workflows/ci.yml/badge.svg)](https://github.com/yaya1441415/OncePay-Effectively-Once-Payments/actions/workflows/ci.yml)
+
+A serverless payments API that moves each transfer's money **once**, even when clients retry, queues deliver the same message twice, or a function crashes halfway. It also includes a read-only AI ops agent that diagnoses failed payments.
 
 Built with AWS SAM and TypeScript, deployed to `ca-central-1`. This is a portfolio project: amounts are CAD, Stripe is used in test mode, and only a `dev` stage exists.
+
+## Contents
+
+- [The problem](#the-problem)
+- [Architecture](#architecture)
+- [How repeats are made harmless](#how-repeats-are-made-harmless)
+- [Tested results](#tested-results)
+- [AI ops agent](#ai-ops-agent)
+- [API](#api)
+- [Data model](#data-model)
+- [Security](#security)
+- [Operating it](#operating-it)
+- [Getting started](#getting-started)
+- [Testing](#testing)
+- [CI/CD](#cicd)
+- [Lessons learned](#lessons-learned)
+- [Known limitations](#known-limitations)
 
 ## The problem
 
@@ -38,6 +57,8 @@ flowchart TD
     DF -->|webhook credit| M
 ```
 
+![Data model](docs/images/OncePay-DynamoDB-data-model.png)
+
 ### Life of a transfer
 
 1. **Accept.** The API validates the request and saves the transfer as `PENDING` with one conditional write. It answers `202`; no money has moved yet.
@@ -54,13 +75,66 @@ flowchart TD
 | Message delivered twice, or two processors race | The transaction only succeeds while the status is still `PENDING` |
 | Many transfers drain one account at once | The debit is conditional on `balanceCents >= amount` |
 | Processor crashes after settling | The status change is part of the same transaction, so redelivery does nothing |
-| Transfer stuck in `PENDING` | A sweeper re-queues transfers older than 5 minutes (at most 3 times, at least 15 minutes apart) |
+| Transfer stuck in `PENDING` (message lost) | A sweeper re-queues transfers older than 5 minutes (at most 3 times, at least 15 minutes apart) |
 | Message keeps failing | Moved to a dead-letter queue after 5 receives, which raises an email alarm |
 | Event delivered twice to notify | A claim / send / done record in `ProcessedEvents` |
 | Event delivered twice to audit | S3 conditional create (`IfNoneMatch: *`) |
 | Stripe sends a webhook twice | The credit only succeeds while the deposit isn't yet `CREDITED` |
 
+Every guard is a **conditional write keyed on a business ID** (transfer, deposit, event), not on a delivery ID. The database rejects the second attempt itself, so correctness doesn't depend on the network, the queue or Stripe behaving.
+
 "Effectively once" refers to the effect on balances and the ledger. Messages and events can still be delivered more than once. A notification can be sent twice if the function dies between sending and recording it; the sender is a log line standing in for a real provider, which should receive the event ID as its idempotency key.
+
+## Tested results
+
+All results below come from runs against the deployed `dev` stack. `check-invariants.ts` passed 6/6 after every test.
+
+| Scenario | Result |
+|---|---|
+| 10 simultaneous $30 transfers from a $100 account | Only the affordable ones completed; no negative balance |
+| 5 identical requests at once (same `Idempotency-Key`) | One transfer created |
+| Extra copies of queue messages | Money moved once |
+| Burst: 50 transfers at 5 per second | All settled, nothing new in the DLQ |
+| One real settled event plus 3 copies | 1 notification recorded, 1 audit object (one S3 version) |
+| Same deposit request sent twice | One Stripe PaymentIntent (`Idempotent-Replayed: true`) |
+| Forged Stripe webhook | Rejected with `400` |
+| Real Stripe test payment | Credited once |
+| Same Stripe event delivered 5 times | Credited once |
+| Queue message purged (lost) | Sweeper re-queued it 19 s after the transfer counted as stuck; settled 1.7 s later |
+| Message sent to the DLQ | Alarm email in about 2 minutes, then an OK email after the queue was emptied |
+| Permanent error: destination account deleted | Old code: 5 retries, DLQ, alarm. After the fix and a redrive: `FAILED` with `DESTINATION_ACCOUNT_NOT_FOUND` on the first delivery |
+
+## AI ops agent
+
+An agent that answers questions like *"why did transfer X fail?"* by investigating the system's data on its own, then returns a structured diagnosis.
+
+![Agent architecture](docs/images/OncePay-agent-architecture.png)
+
+**Design choices**
+
+- **Amazon Bedrock, Converse API.** Called with IAM credentials; no API key to store.
+- **No agent framework.** A ~120-line loop (`src/agent/loop.ts`), so every prompt, tool call and token is visible.
+- **Read-only tools.** `get_transaction` and `get_account` read DynamoDB. Each trims its output and returns errors as data (`NOT_FOUND` is evidence, not a crash). The agent can suggest actions; it can't change anything.
+- **AliasMap.** Real account IDs become `ACC_1`, `ACC_2` before anything reaches the model, and are translated back when the model asks for an account. Unknown aliases are refused.
+- **Validated answers.** The model finishes by calling `submit_diagnosis`. The root cause must come from a fixed list, and every piece of evidence must cite a tool that was actually called. One correction is allowed.
+- **Limits.** At most 6 model calls per question; every run is logged with outcome, steps, tools, tokens and latency.
+
+**First results** (Claude Haiku 4.5, three hand-picked questions, not yet an eval)
+
+| Question | Diagnosis | Model calls | Model time |
+|---|---|---|---|
+| Why did a failed transfer fail? | `DESTINATION_ACCOUNT_NOT_FOUND` (correct) | 4 | 4.2 s |
+| Is there a problem with a completed transfer? | `NO_PROBLEM` (correct) | 2 | 1.8 s |
+| Why did an unknown transfer ID fail? | `TRANSACTION_NOT_FOUND` (correct) | 2 | 1.9 s |
+
+Cost was about $0.005 to $0.013 per question. Run it with:
+
+```powershell
+. .\scripts\env.ps1
+npx tsx scripts/ask.ts "Why did transaction <transactionId> fail?"
+```
+
+**Next:** a scenario-based eval suite, a prompt-injection test, prompt caching, more tools (ledger, DLQ, logs), and deploying the agent as a Lambda with its own read-only IAM role. Today it runs as a local script with the caller's AWS credentials.
 
 ## API
 
@@ -71,7 +145,7 @@ flowchart TD
 | `POST /deposits` | Cognito access token | Header `Idempotency-Key`. Body `{ accountId, amountCents }`, 100 to 1,000,000 cents. Creates a Stripe PaymentIntent and returns `201` |
 | `POST /webhooks/stripe` | Stripe signature | HMAC check with a 5-minute tolerance. Only `payment_intent.succeeded` moves money |
 
-A transfer ends as `COMPLETED` or `FAILED`. Failure reasons stored on the item: `INSUFFICIENT_FUNDS`, `SOURCE_ACCOUNT_NOT_FOUND`, `DESTINATION_ACCOUNT_NOT_FOUND`.
+A transfer ends as `COMPLETED` or `FAILED`. Failure reasons stored on the item: `INSUFFICIENT_FUNDS`, `SOURCE_ACCOUNT_NOT_FOUND`, `DESTINATION_ACCOUNT_NOT_FOUND`. A `FAILED` transfer is final: repeating the request with the same `Idempotency-Key` returns the same result, so a new attempt needs a new key.
 
 The API is throttled to 20 requests per second with a burst of 40. Only an administrator can create users.
 
@@ -93,6 +167,32 @@ Money entering the system is balanced by system accounts (`sys-opening-balances`
 - Each Lambda has its own IAM policy limited to the actions it needs.
 - Stripe keys live in Secrets Manager and are set by hand, never committed.
 - The audit bucket blocks public access, refuses unencrypted connections and uses Object Lock in compliance mode (1 day in dev).
+- Deployments from GitHub use OIDC: no long-lived AWS keys are stored in GitHub.
+- The AI agent never receives real account IDs, and its tools only read.
+
+## Operating it
+
+### When the DLQ alarm fires
+
+1. **Look at what's there** without removing it:
+
+   ```powershell
+   aws sqs receive-message --queue-url $DLQ --visibility-timeout 0 --max-number-of-messages 10
+   ```
+
+2. **Find the cause.** Look up the transfer (`GET /transactions/{id}` or the agent) and the processor logs. A message lands in the DLQ only after 5 failed deliveries, so the cause is usually a bug or a permanent error the code didn't classify.
+3. **Fix and deploy** the cause.
+4. **Redrive** the messages back to the main queue:
+
+   ```powershell
+   aws sqs start-message-move-task --source-arn <TransactionsDLQ ARN>
+   ```
+
+**Why a redrive is safe:** the processor only settles a transfer whose status is still `PENDING`. A transfer that was already settled turns its replayed message into a no-op, so redriving can't move money twice.
+
+### Transfers stuck in PENDING
+
+The sweeper re-queues them automatically. If it gives up after 3 attempts, it logs `sweep_gave_up` and the transfer needs a human.
 
 ## Getting started
 
@@ -100,7 +200,7 @@ Commands are PowerShell.
 
 ### Prerequisites
 
-Node.js 22 or later, the AWS CLI with credentials, the AWS SAM CLI and esbuild. A Stripe test account is needed only for deposits.
+Node.js 22 or later, the AWS CLI with credentials, the AWS SAM CLI and esbuild. A Stripe test account is needed only for deposits. Amazon Bedrock model access is needed only for the AI agent.
 
 ### Deploy
 
@@ -113,7 +213,7 @@ sam deploy --guided --stack-name payments-dev --region ca-central-1 --parameter-
 
 Confirm the SNS subscription email to receive alarms.
 
-> On Windows, if the project is inside OneDrive, `sam build` can fail with `Access is denied`. Run `attrib -R` on the folders under `src`, or move the project outside OneDrive.
+> On Windows, if the project is inside OneDrive, `sam build` can fail with `Access is denied` or `EBUSY`. Use `sam build --build-in-source`, run `attrib -R` on the folders under `src`, or move the project outside OneDrive.
 
 ### Create a test user and accounts
 
@@ -147,6 +247,12 @@ aws dynamodb put-item --region ca-central-1 --table-name $ACCOUNTS --item file:/
 Remove-Item clearing.json
 ```
 
+### Set up the AI agent (optional)
+
+1. In the Bedrock console (`ca-central-1`), submit Anthropic's one-time use-case form.
+2. Accept the model agreement (`aws bedrock list-foundation-model-agreement-offers`, then `create-foundation-model-agreement`).
+3. Set the model if you don't want the default: `$env:AGENT_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"`.
+
 ## Testing
 
 All tests run against a deployed stack. Load the environment first with `. .\scripts\env.ps1`.
@@ -169,6 +275,8 @@ npx tsx scripts/race-double-spend.ts race1
 | `race-duplicate-delivery.ts` | Extra copies of queue messages move money once |
 | `burst.ts` | 50 transfers at 5 per second all settle, with nothing new in the DLQ |
 | `check-invariants.ts` | The data is consistent (below) |
+| `try-get-transaction.ts` | The agent's tools return the right result for every path (found, failed, not found, invalid, unknown alias) |
+| `ask.ts` | Runs one agent investigation end to end |
 
 `check-invariants.ts` checks that:
 
@@ -179,9 +287,14 @@ npx tsx scripts/race-double-spend.ts race1
 5. each balance equals the sum of its ledger entries
 6. each transaction's entries sum to zero
 
-## CI
+## CI/CD
 
-[GitHub Actions](.github/workflows/ci.yml) installs dependencies, type-checks, lints the template and runs `sam build`. It does not run the tests above or deploy. [github-oidc.yaml](github-oidc.yaml) defines roles for keyless deployment from `main`; no deploy job uses them yet.
+[GitHub Actions](.github/workflows/ci.yml) has two jobs:
+
+- **check** (every push and pull request): installs dependencies, type-checks with `tsc --noEmit` (esbuild doesn't type-check), lints the template with `sam validate --lint` and runs `sam build`.
+- **deploy** (pushes to `main`, after `check`): signs in to AWS with OIDC and runs `sam deploy`.
+
+[github-oidc.yaml](github-oidc.yaml) defines the deploy role. It trusts only this repository's `main` branch, can only change the `payments-dev` stack, and passes a separate execution role to CloudFormation. The integration tests are not run in CI.
 
 ## Project layout
 
@@ -191,10 +304,12 @@ src/processor/    settles transfers
 src/sweeper/      re-queues stuck transfers
 src/consumers/    notify, audit
 src/shared/       ID, shard and hash helpers
-scripts/          seeding, concurrency tests, invariant checker
+src/agent/        AI ops agent: loop, tool registry, system prompt, AliasMap, tools/
+scripts/          seeding, concurrency tests, invariant checker, agent scripts
 tests/            API integration tests
-docs/adr/         architecture decision records
+docs/             architecture decision records, images
 template.yaml     all application infrastructure
+github-oidc.yaml  CI deploy roles
 ```
 
 ## Design decisions
@@ -216,6 +331,15 @@ template.yaml     all application infrastructure
 
 Some records describe plans that differ from the current code: there is no Step Functions workflow (the processor settles directly, and refused transfers are `FAILED`), and the tighter KMS key policy in 0011 has not been applied.
 
+## Lessons learned
+
+- **A successful deploy doesn't prove the code loads.** A missing bundled file deployed cleanly and failed only at runtime.
+- **esbuild doesn't type-check.** That's why `tsc --noEmit` runs in CI.
+- **Deduplicate on the business ID, not the delivery ID.** Stripe events, queue messages and retries all carry different IDs for the same business action.
+- **A dual write is acceptable when the source of truth survives and the action is idempotent.** The sweeper sends first and records second; a failure between them only causes a harmless re-send.
+- **One-character typos in shared strings are real bugs.** A wrong header name led to shared constants.
+- **For an AI agent, move exact work into code.** The tools compute ages and validate IDs; the model only compares values and decides what to look at next.
+
 ## Known limitations
 
 - A repeated `POST /deposits` does not reuse the saved PaymentIntent ID because of a field-name mismatch. It relies on Stripe's idempotency key, which expires.
@@ -223,4 +347,5 @@ Some records describe plans that differ from the current code: there is no Step 
 - Only the transfer DLQ has an alarm; the consumer failure queues do not.
 - `sys-stripe-clearing` is a single item updated by every deposit, so it would become a hot spot at high volume.
 - There are no unit tests, and the CI pipeline doesn't run the integration tests.
+- The AI agent has been checked on three questions, not yet on an eval suite, and runs locally rather than as a deployed function.
 - Deleting the stack deletes its data. Locked audit objects can't be removed until their retention ends.

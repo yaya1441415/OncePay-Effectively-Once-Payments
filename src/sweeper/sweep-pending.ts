@@ -29,19 +29,22 @@ export const handler = async (): Promise<void> => {
   // 1. Find: query every shard of the sparse index
   const stale: StaleTransfer[] = [];
   for (let shard = 0; shard < OPEN_SHARD_COUNT && stale.length < MAX_PER_RUN; shard++) {
-    stale.push(...await findStale(openShardKey(shard), staleBefore, MAX_PER_RUN - stale.length));
+    stale.push(...await findStale(openShardKey(shard), staleBefore, resweepBefore, MAX_PER_RUN - stale.length));
   }
 
-  let requeued = 0, skipped = 0, failed = 0, gaveUp = 0;
+  // Transfers we gave up on stay in the index, but the query filters them out so they
+  // can't use up the batch. Count them separately so a person still hears about them.
+  let gaveUp = 0;
+  for (let shard = 0; shard < OPEN_SHARD_COUNT; shard++) {
+    gaveUp += await countGaveUp(openShardKey(shard), staleBefore);
+  }
+  if (gaveUp > 0) log('error', 'sweep_gave_up', { count: gaveUp, maxSweeps: MAX_SWEEPS });
+
+  let requeued = 0, skipped = 0, failed = 0;
   for (const tx of stale) {
 
-    // 2a. Give up: re-sending again won't help, a person must look (DLQ alarm)
-    if ((tx.sweepCount ?? 0) >= MAX_SWEEPS) {
-      gaveUp++;
-      log('error', 'sweep_gave_up', { transactionId: tx.transactionId, sweepCount: tx.sweepCount });
-      continue;
-    }
-
+    // Safety net: the index is eventually consistent, so re-check what the query already filtered
+    if ((tx.sweepCount ?? 0) >= MAX_SWEEPS) continue;
 
     // 2. Throttle: skip if re-sent less than RESWEEP_AFTER_SECONDS ago
     if (tx.lastSweptAt && tx.lastSweptAt >= resweepBefore) {
@@ -71,11 +74,31 @@ export const handler = async (): Promise<void> => {
     });
   }
 
-  log('info', 'sweep_done', { found: stale.length, requeued, skipped, failed });
+  log('info', 'sweep_done', { found: stale.length, requeued, skipped, failed, gaveUp });
 };
 
-// Query one shard for open transfers created before the cutoff
-async function findStale(shardKey: string, staleBefore: string, limit: number): Promise<StaleTransfer[]> {
+// Count open transfers in one shard that have used up their re-sends
+async function countGaveUp(shardKey: string, staleBefore: string): Promise<number> {
+    let count = 0;
+    let startKey: Record<string, unknown> | undefined;
+    do {
+        const res = await ddb.send(new QueryCommand({
+            TableName: TRANSACTIONS_TABLE,
+            IndexName: INDEX_NAME,
+            KeyConditionExpression: 'openShard = :shard AND createdAt < :staleBefore',
+            FilterExpression: 'sweepCount >= :max',
+            ExpressionAttributeValues: { ':shard': shardKey, ':staleBefore': staleBefore, ':max': MAX_SWEEPS },
+            Select: 'COUNT',
+            ExclusiveStartKey: startKey,
+        }));
+        count += res.Count ?? 0;
+        startKey = res.LastEvaluatedKey;
+    } while (startKey);
+    return count;
+}
+
+// Query one shard for open transfers that are stale and still worth re-sending
+async function findStale(shardKey: string, staleBefore: string, resweepBefore: string, limit: number): Promise<StaleTransfer[]> {
     const found: StaleTransfer[] = [];
     let startKey: Record<string, unknown> | undefined;
     do {
@@ -83,7 +106,16 @@ async function findStale(shardKey: string, staleBefore: string, limit: number): 
             TableName: TRANSACTIONS_TABLE,
             IndexName: INDEX_NAME,
             KeyConditionExpression: 'openShard = :shard AND createdAt < :staleBefore',
-            ExpressionAttributeValues: { ':shard': shardKey, ':staleBefore': staleBefore },
+            // Filters apply after the read, so the loop below keeps paging until it has enough
+            FilterExpression:
+                '(attribute_not_exists(sweepCount) OR sweepCount < :max) AND ' +
+                '(attribute_not_exists(lastSweptAt) OR lastSweptAt < :resweepBefore)',
+            ExpressionAttributeValues: {
+                ':shard': shardKey,
+                ':staleBefore': staleBefore,
+                ':resweepBefore': resweepBefore,
+                ':max': MAX_SWEEPS,
+            },
             ProjectionExpression: 'transactionId, createdAt, lastSweptAt, sweepCount',
             ExclusiveStartKey: startKey,
         }));

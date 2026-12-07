@@ -107,7 +107,7 @@ async function createDeposit(event: APIGatewayProxyEvent): Promise<APIGatewayPro
 
     // Get the PaymentIntent: reuse the saved one, or create it with Stripe's own idempotency key
     const stripe = await getStripe();
-    const savedIntentId = typeof deposit.PaymentIntentId === 'string' ? deposit.PaymentIntentId : undefined;
+    const savedIntentId = typeof deposit.paymentIntentId === 'string' ? deposit.paymentIntentId : undefined;
     const intent = savedIntentId
         ? await stripe.paymentIntents.retrieve(savedIntentId)
         : await stripe.paymentIntents.create(
