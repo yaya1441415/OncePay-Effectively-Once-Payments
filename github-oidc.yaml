@@ -8,6 +8,18 @@ Parameters:
   GitHubRepo:
     Type: String
     Description: Repository name, e.g. flagship
+  # The repo uses GitHub's immutable subject claims, so the token's sub carries the numeric
+  # owner and repo IDs. A deleted-and-recreated repo with the same name gets new IDs and
+  # cannot assume the role. Find both with:
+  #   gh api repos/OWNER/REPO/actions/oidc/customization/sub
+  GitHubOwnerId:
+    Type: String
+    AllowedPattern: '[0-9]+'
+    Description: Numeric ID of the GitHub owner
+  GitHubRepoId:
+    Type: String
+    AllowedPattern: '[0-9]+'
+    Description: Numeric ID of the repository
   AppStackName:
     Type: String
     Default: payments-dev
@@ -58,7 +70,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}/${GitHubRepo}:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOwner}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:ref:refs/heads/main
       Policies:
         - PolicyName: deploy-via-cloudformation
           PolicyDocument:

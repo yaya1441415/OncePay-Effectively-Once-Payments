@@ -112,8 +112,8 @@ export const registry: Record<string, RegisteredTool> = {
                 'Get the current state of one transfer by its transactionId (64 lowercase hex characters). ' +
                 'Use this first for any question about a specific transfer. Returns status (PENDING, COMPLETED or FAILED), ' +
                 'failureReason if FAILED, amountCents, fromAccount and toAccount as aliases such as ACC_1, ' +
-                'ageSeconds since creation, .ageSeconds since creation (null if the creation time is unreadable' +
-                'then do not conclude STUCK_PENDING from age), and sweepCount (times the sweeper re-queued it)' +
+                'ageSeconds since creation (null if the creation time is unreadable; then do not conclude STUCK_PENDING from age), ' +
+                'and sweepCount (times the sweeper re-queued it). ' +
                 'Returns error NOT_FOUND if no such transfer exists.',
             inputSchema: {
                 json: {
