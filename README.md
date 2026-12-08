@@ -58,8 +58,6 @@ flowchart TD
     DF -->|webhook credit| M
 ```
 
-![Data model](docs/images/OncePay-DynamoDB-data-model.png)
-
 ### Life of a transfer
 
 1. **Accept.** The API validates the request and saves the transfer as `PENDING` with one conditional write. It answers `202`; no money has moved yet.
@@ -108,8 +106,6 @@ All results below come from runs against the deployed `dev` stack. `check-invari
 ## AI ops agent
 
 An agent that answers questions like *"why did transfer X fail?"* by investigating the system's data on its own, then returns a structured diagnosis.
-
-![Agent architecture](docs/images/OncePay-agent-architecture.png)
 
 **Design choices**
 
@@ -347,7 +343,7 @@ src/agent/        AI ops agent: loop, tool registry, diagnosis rules, system pro
 scripts/          seeding, concurrency tests, invariant checker, agent scripts
 tests/unit/       unit tests, no AWS needed
 tests/integration/ API tests against a deployed stack
-docs/             architecture decision records, images
+docs/             architecture decision records
 template.yaml     all application infrastructure
 github-oidc.yaml  CI deploy roles
 ```
@@ -359,17 +355,17 @@ github-oidc.yaml  CI deploy roles
 | [0001](docs/adr/0001-sam-over-cdk.md) | SAM over CDK |
 | [0002](docs/adr/0002-no-vpc.md) | Lambdas run outside a VPC |
 | [0003](docs/adr/0003-outbox-with-streams-and-pipes.md) | Outbox with Streams and Pipes |
-| [0004](docs/adr/0004-sqs-before-step-functions.md) | SQS before Step Functions |
+| [0004](docs/adr/0004-sqs-before-step-functions.md) | SQS before Step Functions (amended: Step Functions dropped) |
 | [0005](docs/adr/0005-money-as-integer-cents.md) | Money as integer cents |
 | [0006](docs/adr/0006-separate-tables.md) | One table per kind of data |
 | [0007](docs/adr/0007-one-idempotency-mechanism.md) | One idempotency mechanism for the API |
 | [0008](docs/adr/0008-signed-ledger-with-system-accounts.md) | Signed double-entry ledger with system accounts |
 | [0009](docs/adr/0009-no-deletion-policy-in-dev.md) | No retention policies in dev |
 | [0010](docs/adr/0010-sharded-sparse-open-transactions-index.md) | Sharded, sparse open-transactions index |
-| [0011](docs/adr/0011-kms-key-policy.md) | KMS key policy (proposed) |
+| [0011](docs/adr/0011-kms-key-policy.md) | KMS key policy (proposed, not yet applied) |
 | [0012](docs/adr/0012-insufficient-funds-decided-in-ledger-step.md) | Insufficient funds is decided in the ledger step |
 
-Some records describe plans that differ from the current code: there is no Step Functions workflow (the processor settles directly, and refused transfers are `FAILED`), and the tighter KMS key policy in 0011 has not been applied.
+Records are kept as written when decided. When a decision changes, the record gets an Update section rather than being rewritten, so the history of why stays visible.
 
 ## Lessons learned
 
@@ -402,7 +398,7 @@ These close the gaps listed above, in order of value:
 1. **Agent eval suite:** 10-15 scenarios with known answers, including a prompt-injection case, with accuracy, steps and cost per run.
 2. **Unit tests for the processor and webhook:** pull the failure-reason mapping and the signature check into pure functions, as was done for the agent.
 3. **Deploy the agent as a Lambda** with a read-only IAM role, a timeout and a per-run deadline.
-4. **Scope the CloudFormation execution role** down to the services in the template.
+4. **Scope the CloudFormation execution role** down to the services in the template, and apply the tighter KMS key policy from [ADR 0011](docs/adr/0011-kms-key-policy.md).
 5. **A dashboard:** transfers per minute, failure reasons, DLQ depth, time spent `PENDING`.
 6. **Alarms on the consumer failure queues.**
 7. **Run the integration tests in CI** against the dev stack after each deploy, as a smoke test.

@@ -1,7 +1,7 @@
 # 0011: KMS key policy: IAM delegation now, tighter policy before CI/CD
 
 ## Status
-Proposed (to be applied before Milestone 10)
+Proposed, not yet applied. Milestone 10 shipped with the default policy. See Update below.
 
 ## Context
 All tables are encrypted with a customer-managed KMS key.
@@ -21,3 +21,8 @@ Before Milestone 10, replace it with a policy that:
 + The key policy can be changed in place, so deferring it costs nothing
 - Every new service that needs the key must be added to the kms:ViaService list
 - Verified by test: after the change, the full system still works, and a direct `aws kms decrypt` is denied
+
+## Update (December 2026)
+CI/CD (Milestone 10) went live with the default key policy still in place. Least privilege is still enforced per Lambda through IAM, but an administrator could decrypt data by calling KMS directly.
+
+The tighter policy remains the plan and is listed under "Next steps" in the README. It is a change to the key policy only, so it can be applied in place without re-encrypting any data.
