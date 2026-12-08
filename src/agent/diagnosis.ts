@@ -53,6 +53,10 @@ export function validateDiagnosis(input: unknown, calledTools: ReadonlySet<strin
         if (typeof e?.tool !== 'string' || typeof e?.finding !== 'string')
             return { ok: false, reason: 'Each evidence item needs "tool" and "finding" strings.' };
 
+        // A citation that says nothing is not evidence
+        if (e.finding.length === 0)
+            return { ok: false, reason: `evidence from ${e.tool} has an empty finding; say what the tool returned.` };
+
         if (!calledTools.has(e.tool))
             return { ok: false, reason: `evidence cites ${e.tool}, which was not called in this investigation.` };
     }
