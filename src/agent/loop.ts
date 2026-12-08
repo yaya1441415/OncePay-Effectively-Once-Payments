@@ -1,4 +1,4 @@
-import { AliasMap, ACCOUNT_ID_PATTERN  } from "./aliases";
+import { AliasMap } from "./aliases";
 import {
   BedrockRuntimeClient,
   ConverseCommand,
@@ -142,12 +142,7 @@ function errorResult(toolUseId: string, error: string, message: string): ToolRes
 }
 
 function redactAccountIds(output: object, aliases: AliasMap, toolName: string) {
-    const text = JSON.stringify(output);
-    let leaked = false;
-    const safeText = text.replace(ACCOUNT_ID_PATTERN, (realId) => {
-        leaked = true;
-        return aliases.toAlias(realId);
-    });
+    const { text, leaked } = aliases.redactText(JSON.stringify(output));
     if (leaked) console.warn(JSON.stringify({ msg: 'agent_alias_leak', tool: toolName }));
-    return JSON.parse(safeText);
+    return JSON.parse(text);
 }

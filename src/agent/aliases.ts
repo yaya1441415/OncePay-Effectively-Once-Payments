@@ -7,7 +7,17 @@
 
 const SYSTEM_PREFIX = 'sys-';//system IDs are unchanged in both directions.
 
-export const ACCOUNT_ID_PATTERN = /acc-[0-9a-f]{8}-[a-z0-9]+/g;
+// Customer account IDs: acc-<8 hex of the owner's sub>-<one or more label parts>,
+// e.g. acc-6c5d8528-checking or acc-6c5d8528-race1-a (see scripts/seed-accounts.ts)
+export const ACCOUNT_ID_PATTERN = /\bacc-[0-9a-f]{8}(?:-[a-z0-9]+)+/g;
+
+// Characters that can be part of an ID: a known ID only counts as found when it isn't
+// part of a longer word (so a short ID can't match inside other text)
+const ID_CHAR = '[A-Za-z0-9_-]';
+
+function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export class AliasMap {
     //O(1) look-ups in both directions
@@ -41,9 +51,38 @@ export class AliasMap {
     }
 
     /**
-     * Scans text for real acount ID matching ACCOUNT\_ID\_PATTERN
-     * and replaes them with their assigned aliases
-     * 
+     * Last line of defence before text goes to the model: replaces every real account ID
+     * with its alias. Two passes:
+     * 1. anything shaped like a customer account ID (catches IDs no tool aliased)
+     * 2. every real ID this map already knows, whatever its format (catches odd IDs
+     *    such as a transfer to a non-existent "acc-checking")
+     * `leaked` is true when anything was replaced: a tool returned a real ID it should
+     * have aliased itself, which is worth a warning.
+     */
+    redactText(text: string): { text: string; leaked: boolean } {
+        let leaked = false;
+
+        let safe = text.replace(ACCOUNT_ID_PATTERN, (realId) => {
+            leaked = true;
+            return this.toAlias(realId);
+        });
+
+        // Longest first, so a short ID never replaces part of a longer one
+        const known = [...this.realToAlias.keys()].sort((a, b) => b.length - a.length);
+        for (const realId of known) {
+            const whole = new RegExp(`(?<!${ID_CHAR})${escapeRegExp(realId)}(?!${ID_CHAR})`, 'g');
+            safe = safe.replace(whole, () => {
+                leaked = true;
+                return this.realToAlias.get(realId)!;
+            });
+        }
+
+        return { text: safe, leaked };
+    }
+
+    /**
+     * The reverse, for showing results to a human: replaces aliases (ACC_1, ...)
+     * in text with the real account IDs. Unknown aliases are left as they are.
      */
     unaliasText(text: string): string {
         return text.replace(/\bACC_\d+\b/g, (alias) => this.aliasToReal.get(alias) ?? alias)

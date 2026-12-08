@@ -105,3 +105,71 @@ describe('reset', () => {
         assert.equal(aliases.toAlias('acc-9999ffff-checking'), 'ACC_1');
     });
 });
+
+describe('redactText', () => {
+    test('replaces a standard customer account ID', () => {
+        const aliases = new AliasMap();
+
+        const { text, leaked } = aliases.redactText('{"from":"acc-6c5d8528-checking"}');
+
+        assert.equal(text, '{"from":"ACC_1"}');
+        assert.equal(leaked, true);
+    });
+
+    test('replaces the whole ID when the label has several parts (seed race accounts)', () => {
+        const aliases = new AliasMap();
+
+        const { text } = aliases.redactText('{"from":"acc-6c5d8528-race1-a"}');
+
+        assert.equal(text, '{"from":"ACC_1"}');
+        assert.equal(aliases.toReal('ACC_1'), 'acc-6c5d8528-race1-a');
+    });
+
+    test('replaces a known ID in any format, wherever it appears', () => {
+        const aliases = new AliasMap();
+        aliases.toAlias('acc-checking'); // an odd ID, already seen by a tool: ACC_1
+
+        const { text } = aliases.redactText('{"note":"sent to acc-checking by mistake"}');
+
+        assert.equal(text, '{"note":"sent to ACC_1 by mistake"}');
+    });
+
+    test('does not replace a short known ID inside a longer word', () => {
+        const aliases = new AliasMap();
+        aliases.toAlias('acc-x'); // ACC_1
+
+        const { text, leaked } = aliases.redactText('{"status":"acc-xyz"}');
+
+        assert.equal(text, '{"status":"acc-xyz"}');
+        assert.equal(leaked, false);
+    });
+
+    test('gives the same alias to an ID the tool already aliased', () => {
+        const aliases = new AliasMap();
+        aliases.toAlias('acc-6c5d8528-checking'); // ACC_1
+
+        const { text } = aliases.redactText('{"again":"acc-6c5d8528-checking"}');
+
+        assert.equal(text, '{"again":"ACC_1"}');
+    });
+
+    test('leaves aliases and system accounts alone, and reports no leak', () => {
+        const aliases = new AliasMap();
+        aliases.toAlias('acc-6c5d8528-checking'); // ACC_1
+
+        const input = '{"from":"ACC_1","to":"sys-stripe-clearing"}';
+        const { text, leaked } = aliases.redactText(input);
+
+        assert.equal(text, input);
+        assert.equal(leaked, false);
+    });
+
+    test('output is still valid JSON', () => {
+        const aliases = new AliasMap();
+        aliases.toAlias('acc-checking');
+
+        const { text } = aliases.redactText(JSON.stringify({ a: 'acc-6c5d8528-race1-b', b: 'acc-checking' }));
+
+        assert.deepEqual(JSON.parse(text), { a: 'ACC_2', b: 'ACC_1' });
+    });
+});
