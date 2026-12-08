@@ -22,6 +22,7 @@ Built with AWS SAM and TypeScript, deployed to `ca-central-1`. This is a portfol
 - [CI/CD](#cicd)
 - [Lessons learned](#lessons-learned)
 - [Known limitations](#known-limitations)
+- [Next steps](#next-steps)
 
 ## The problem
 
@@ -116,7 +117,8 @@ An agent that answers questions like *"why did transfer X fail?"* by investigati
 - **No agent framework.** A ~120-line loop (`src/agent/loop.ts`), so every prompt, tool call and token is visible.
 - **Read-only tools.** `get_transaction` and `get_account` read DynamoDB. Each trims its output and returns errors as data (`NOT_FOUND` is evidence, not a crash). The agent can suggest actions; it can't change anything.
 - **AliasMap.** Real account IDs become `ACC_1`, `ACC_2` before anything reaches the model, and are translated back when the model asks for an account. Unknown aliases are refused.
-- **Validated answers.** The model finishes by calling `submit_diagnosis`. The root cause must come from a fixed list, and every piece of evidence must cite a tool that was actually called. One correction is allowed.
+- **Validated answers.** The model finishes by calling `submit_diagnosis`. The root cause must come from a fixed list, every piece of evidence must cite a tool that was actually called and say what it returned. One correction is allowed. The rules live in a pure module (`src/agent/diagnosis.ts`) with their own unit tests.
+- **Redaction as a last line of defence.** Before any tool result reaches the model, anything shaped like an account ID, and any real ID already seen in the run, is replaced with its alias and logged as `agent_alias_leak`.
 - **Limits.** At most 6 model calls per question; every run is logged with outcome, steps, tools, tokens and latency.
 
 **First results** (Claude Haiku 4.5, three hand-picked questions, not yet an eval)
@@ -172,6 +174,27 @@ Money entering the system is balanced by system accounts (`sys-opening-balances`
 
 ## Operating it
 
+### Alarms
+
+Every alarm emails the address in the `AlertEmail` parameter (through the `payments-dev-alerts` SNS topic).
+
+| Alarm | Fires when | Why it matters |
+|---|---|---|
+| `transactions-dlq-not-empty` | A transfer message failed 5 times | Money is not moving for that transfer |
+| `processor-failures` | 5 or more `message_failed` log lines in 5 minutes | Early warning, before messages reach the DLQ. The processor reports failures per message, so Lambda's own `Errors` metric stays at 0; a log metric filter counts them instead |
+| `sweeper-gave-up` | A `sweep_gave_up` log line | A transfer stayed `PENDING` through 3 re-sends and needs a person |
+| `api-5xx` | The API returned a server error | Something on our side failed, not a bad request |
+
+### Logs and traces
+
+- **Logs:** every function writes one JSON line per event, shaped `{ level, msg, ...fields }`, to the `/aws/lambda/payments-dev` log group (14-day retention). Find every error across the system with CloudWatch Logs Insights:
+
+  ```
+  filter level = "error" | stats count() by msg
+  ```
+
+- **Traces:** X-Ray tracing is on for the API and every function, so one request can be followed from API Gateway through Lambda to DynamoDB and SQS.
+
 ### When the DLQ alarm fires
 
 1. **Look at what's there** without removing it:
@@ -192,7 +215,7 @@ Money entering the system is balanced by system accounts (`sys-opening-balances`
 
 ### Transfers stuck in PENDING
 
-The sweeper re-queues them automatically. If it gives up after 3 attempts, it logs `sweep_gave_up` and the transfer needs a human.
+The sweeper re-queues them automatically. If it gives up after 3 attempts, it logs `sweep_gave_up`, the `sweeper-gave-up` alarm fires, and the transfer needs a human.
 
 ## Getting started
 
@@ -255,7 +278,23 @@ Remove-Item clearing.json
 
 ## Testing
 
-All tests run against a deployed stack. Load the environment first with `. .\scripts\env.ps1`.
+### Unit tests (no AWS needed)
+
+```powershell
+npm test
+```
+
+37 tests, run in about a second and on every push in CI. They cover the logic that decides things, pulled out of the code that talks to AWS:
+
+| Module | What is tested |
+|---|---|
+| `src/agent/aliases.ts` | Aliases are stable and unique, unknown aliases resolve to nothing, `reset()` forgets everything, and redaction catches every real account ID without breaking the JSON |
+| `src/agent/diagnosis.ts` | Every rule of a valid diagnosis, including evidence that cites a tool never called or says nothing |
+| `src/agent/tools/age.ts` | Age in whole seconds; an unreadable date is unknown (`null`), not 0; a future date counts as 0 |
+
+### Integration tests and concurrency scripts
+
+These run against a deployed stack. Load the environment first with `. .\scripts\env.ps1`.
 
 ```powershell
 npx tsx --test tests/integration/api.test.ts
@@ -291,10 +330,10 @@ npx tsx scripts/race-double-spend.ts race1
 
 [GitHub Actions](.github/workflows/ci.yml) has two jobs:
 
-- **check** (every push and pull request): installs dependencies, type-checks with `tsc --noEmit` (esbuild doesn't type-check), lints the template with `sam validate --lint` and runs `sam build`.
+- **check** (every push and pull request): installs dependencies, type-checks with `tsc --noEmit` (esbuild doesn't type-check), runs the unit tests, lints the template with `sam validate --lint` and runs `sam build`.
 - **deploy** (pushes to `main`, after `check`): signs in to AWS with OIDC and runs `sam deploy`.
 
-[github-oidc.yaml](github-oidc.yaml) defines the deploy role. It trusts only this repository's `main` branch, can only change the `payments-dev` stack, and passes a separate execution role to CloudFormation. The integration tests are not run in CI.
+[github-oidc.yaml](github-oidc.yaml) defines the deploy role. It trusts only this repository's `main` branch, can only change the `payments-dev` stack, and passes a separate execution role to CloudFormation. The trust uses GitHub's immutable subject claim, which includes the numeric owner and repository IDs: a deleted repository recreated under the same name could not deploy. The integration tests are not run in CI.
 
 ## Project layout
 
@@ -303,10 +342,11 @@ src/api/          create-transaction, get-transaction, create-deposit, stripe-we
 src/processor/    settles transfers
 src/sweeper/      re-queues stuck transfers
 src/consumers/    notify, audit
-src/shared/       ID, shard and hash helpers
-src/agent/        AI ops agent: loop, tool registry, system prompt, AliasMap, tools/
+src/shared/       ID, shard and hash helpers; requireEnv, log, namedError
+src/agent/        AI ops agent: loop, tool registry, diagnosis rules, system prompt, AliasMap, tools/
 scripts/          seeding, concurrency tests, invariant checker, agent scripts
-tests/            API integration tests
+tests/unit/       unit tests, no AWS needed
+tests/integration/ API tests against a deployed stack
 docs/             architecture decision records, images
 template.yaml     all application infrastructure
 github-oidc.yaml  CI deploy roles
@@ -339,13 +379,27 @@ Some records describe plans that differ from the current code: there is no Step 
 - **A dual write is acceptable when the source of truth survives and the action is idempotent.** The sweeper sends first and records second; a failure between them only causes a harmless re-send.
 - **One-character typos in shared strings are real bugs.** A wrong header name led to shared constants.
 - **For an AI agent, move exact work into code.** The tools compute ages and validate IDs; the model only compares values and decides what to look at next.
+- **Code that is hard to test is pointing at a design problem.** The diagnosis rules couldn't be tested while they shared a file with code that needed AWS settings at import. Moving them into a pure module made them testable, and the first test run found a real gap: evidence with an empty finding was accepted.
+- **A green deploy doesn't prove the system works.** The first successful deploy subscribed a placeholder email to the alerts topic, so no alarm would have reached anyone. Check the outcome, not only the pipeline.
+- **A missing CI secret doesn't fail loudly.** It becomes an empty string, and the error appears somewhere else.
 
 ## Known limitations
 
-- A repeated `POST /deposits` does not reuse the saved PaymentIntent ID because of a field-name mismatch. It relies on Stripe's idempotency key, which expires.
-- A transfer the sweeper gives up on stays `PENDING` and is only logged.
-- Only the transfer DLQ has an alarm; the consumer failure queues do not.
+- A transfer the sweeper gives up on stays `PENDING`; it raises an alarm, but a person has to resolve it.
+- The consumer failure queues (notify, audit) have no alarm.
 - `sys-stripe-clearing` is a single item updated by every deposit, so it would become a hot spot at high volume.
-- There are no unit tests, and the CI pipeline doesn't run the integration tests.
-- The AI agent has been checked on three questions, not yet on an eval suite, and runs locally rather than as a deployed function.
+- Unit tests cover the agent's logic. The processor's failure-reason decision and the Stripe signature check are covered only by the integration tests and scripts, and CI doesn't run those.
+- The AI agent has been checked on three questions, not on an eval suite, and runs locally with the caller's credentials rather than as a deployed function.
+- CloudFormation's execution role for CI deploys has `AdministratorAccess`. The deploy role GitHub assumes is narrow, but the role it hands to CloudFormation is not.
 - Deleting the stack deletes its data. Locked audit objects can't be removed until their retention ends.
+
+## Next steps
+
+In order of value:
+
+1. **Agent eval suite:** 10-15 scenarios with known answers, including a prompt-injection case, with accuracy, steps and cost per run.
+2. **Unit tests for the processor and webhook:** pull the failure-reason mapping and the signature check into pure functions, as was done for the agent.
+3. **Deploy the agent as a Lambda** with a read-only IAM role, a timeout and a per-run deadline.
+4. **Scope the CloudFormation execution role** down to the services in the template.
+5. **A dashboard:** transfers per minute, failure reasons, DLQ depth, time spent `PENDING`.
+6. **Alarms on the consumer failure queues.**
