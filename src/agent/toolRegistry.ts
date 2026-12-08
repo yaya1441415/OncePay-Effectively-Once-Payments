@@ -2,7 +2,7 @@ import type { ToolSpecification, ToolConfiguration } from '@aws-sdk/client-bedro
 import { AliasMap } from './aliases';
 import { getAccount } from './tools/getAccount';
 import { get_transaction } from './tools/getTransaction';
-import { error } from 'node:console';
+import { ROOT_CAUSES, CONFIDENCE, validateDiagnosis, type ValidationResult } from './diagnosis';
 
 /**
  * describe each tool to th emodel (name, description, input schema)
@@ -41,65 +41,6 @@ function stringField(input: unknown, field: string): string | undefined {
 
 function missingField(field: string) {
     return {error : 'INVALID_INPUT', message: `Input must include "${field}" as a string.`}
-}
-
-// ----------------- the final answer 
-export const ROOT_CAUSES = [
-    'DESTINATION_ACCOUNT_NOT_FOUND',
-    'SOURCE_ACCOUNT_NOT_FOUND',
-    'INSUFFICIENT_FUNDS',
-    'STUCK_PENDING',
-    'SWEEPER_GAVE_UP',
-    'TRANSACTION_NOT_FOUND',
-    'NO_PROBLEM',
-    'UNKNOWN',
-] as const;
-
-
-const CONFIDENCE = ['high', 'medium', 'low'] as const;
-
-
-export type Diagnosis = {
-    root_cause: (typeof ROOT_CAUSES)[number];
-    summary: string;
-    evidence: { tool: string; finding: string }[];
-    suggested_action: string;
-    confidence: (typeof CONFIDENCE)[number];
-};
-
-type ValidationResult =
-  | { ok: true; diagnosis: Diagnosis }
-  | { ok: false; reason: string };
-
-
-function validateDiagnosis(input: unknown, ctx: RunContext): ValidationResult {
-    const d = input as Partial<Diagnosis>;
-    if(!d || typeof d !== 'object') return {ok: false, reason:'Input must be an object.'}
-
-    if(!ROOT_CAUSES.includes(d.root_cause as Diagnosis['root_cause'])) 
-        return { ok: false, reason: `root_cause must be one of: ${ROOT_CAUSES.join(', ')}.` };
-
-    if (typeof d.summary !== 'string' || d.summary.length === 0)
-        return { ok: false, reason: 'summary must be a non-empty string.' };
-
-    if (!Array.isArray(d.evidence) || d.evidence.length === 0)
-        return { ok: false, reason: 'evidence must list at least one finding.' };
-
-    for (const e of d.evidence) {
-        if(typeof e?.tool !== 'string' || typeof e?.finding !== 'string')
-            return {ok: false, reason: 'Each evidence item needs "tool" and "finding" strings.' };
-
-        if(!ctx.calledTools.has(e.tool))
-            return {ok: false, reason: `evidence cites ${e.tool}, which was not called in this investigation.` };
-    }
-
-    if (typeof d.suggested_action !== 'string' || d.suggested_action.length === 0)
-        return {ok: false, reason: 'suggested_action must be a non-empty string.'};
-
-    if(!CONFIDENCE.includes(d.confidence as Diagnosis['confidence']))
-        return {ok: false, reason: 'confidence must be high, medium or low.'};
-
-    return {ok: true, diagnosis: d as Diagnosis};
 }
 
 //the registry
@@ -189,7 +130,7 @@ export const registry: Record<string, RegisteredTool> = {
                 },
             },
         },
-        validate: validateDiagnosis,
+        validate: (input, ctx) => validateDiagnosis(input, ctx.calledTools),
     },
 }
 

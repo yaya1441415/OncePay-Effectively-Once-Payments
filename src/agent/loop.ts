@@ -5,7 +5,8 @@ import {
   type Message,
   type ToolResultBlock,
 } from '@aws-sdk/client-bedrock-runtime';
-import { registry, buildToolConfig, type RunContext, type Diagnosis } from "./toolRegistry";
+import { registry, buildToolConfig, type RunContext } from "./toolRegistry";
+import type { Diagnosis } from "./diagnosis";
 import { SYSTEM_PROMPT } from "./systemPrompt";
 
 const MAX_STEPS = 6;
