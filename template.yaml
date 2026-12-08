@@ -8,6 +8,11 @@ Globals:
     Architectures: [arm64]
     MemorySize: 256
     Timeout: 10
+    # X-Ray: follow one transfer across API, Lambda, DynamoDB and SQS
+    Tracing: Active
+    # Every function logs to one stack-owned group with a retention period
+    LoggingConfig:
+      LogGroup: !Ref FunctionLogGroup
     Environment:
       Variables:
         TRANSACTIONS_TABLE: !Ref TransactionsTable
@@ -18,6 +23,8 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Email address that receives alarm notifications
+    AllowedPattern: '^[^@\s"]+@[^@\s"]+\.[^@\s"]+$'
+    ConstraintDescription: must be a plain email address, without quotes or spaces
 
 Resources:
   GetHistory:
@@ -499,7 +506,8 @@ Resources:
   PaymentsApi:
     Type: AWS::Serverless::Api
     Properties:
-      StageName: dev 
+      StageName: dev
+      TracingEnabled: true
       Auth:
         DefaultAuthorizer: CognitoAuth # who is allowed in?
         Authorizers:
@@ -899,7 +907,87 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertsTopic]
       OKActions: [!Ref AlertsTopic]
-  TransactionsQueuePolicy: 
+  # ---------- Observability
+  # One log group for every function. Log stream names include the function name.
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}
+      RetentionInDays: 14
+
+  # The processor catches errors per message (batchItemFailures), so Lambda's own Errors
+  # metric stays at 0. Count the structured log line instead.
+  ProcessorFailuresMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FunctionLogGroup
+      FilterPattern: '"message_failed"'
+      MetricTransformations:
+        - MetricNamespace: !Ref AWS::StackName
+          MetricName: ProcessorMessageFailed
+          MetricValue: '1'
+  ProcessorFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-processor-failures
+      AlarmDescription: Transfers keep failing to settle and are being retried. A few are normal under contention; a run of them means a bug or an outage, before messages reach the DLQ.
+      Namespace: !Ref AWS::StackName
+      MetricName: ProcessorMessageFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
+  # The sweeper stopped re-sending a transfer after 3 tries: money is stuck until a person acts
+  SweepGaveUpMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FunctionLogGroup
+      FilterPattern: '"sweep_gave_up"'
+      MetricTransformations:
+        - MetricNamespace: !Ref AWS::StackName
+          MetricName: SweepGaveUp
+          MetricValue: '1'
+  SweepGaveUpAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-sweeper-gave-up
+      AlarmDescription: A transfer has been PENDING through 3 sweeper re-sends. Find it with the agent or the OpenTransactions index; it needs a person.
+      Namespace: !Ref AWS::StackName
+      MetricName: SweepGaveUp
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
+  # The API itself is failing (bugs, timeouts, DynamoDB errors), not callers sending bad requests
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-api-5xx
+      AlarmDescription: The payments API returned server errors in the last 5 minutes.
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions:
+        - Name: ApiName
+          Value: !Ref AWS::StackName
+        - Name: Stage
+          Value: dev
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+
+  TransactionsQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
       Queues: [!Ref TransactionsQueue]
