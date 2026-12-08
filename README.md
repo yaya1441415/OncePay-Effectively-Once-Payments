@@ -395,7 +395,9 @@ Some records describe plans that differ from the current code: there is no Step 
 
 ## Next steps
 
-In order of value:
+### Next: harden what exists
+
+These close the gaps listed above, in order of value:
 
 1. **Agent eval suite:** 10-15 scenarios with known answers, including a prompt-injection case, with accuracy, steps and cost per run.
 2. **Unit tests for the processor and webhook:** pull the failure-reason mapping and the signature check into pure functions, as was done for the agent.
@@ -403,3 +405,19 @@ In order of value:
 4. **Scope the CloudFormation execution role** down to the services in the template.
 5. **A dashboard:** transfers per minute, failure reasons, DLQ depth, time spent `PENDING`.
 6. **Alarms on the consumer failure queues.**
+7. **Run the integration tests in CI** against the dev stack after each deploy, as a smoke test.
+
+### Later: new capabilities
+
+Features that would make OncePay closer to a real payments service:
+
+| Feature | What it involves |
+|---|---|
+| **Refunds and reversals** | A new transfer type that moves money back, linked to the original. Must be idempotent too, and never refund more than was sent |
+| **Withdrawals** | Paying money out through Stripe, the mirror of deposits, with a pending state until Stripe confirms |
+| **Real notifications** | Replace the log line with Amazon SES email, passing the event ID as the provider's idempotency key |
+| **Agent: more tools** | Read the ledger, the DLQ and the logs, so the agent can explain stuck transfers and DLQ messages, not only failed ones |
+| **Agent: safe actions** | Let the agent propose a redrive or a retry that a person approves with one click, instead of only suggesting it in text |
+| **A production stage** | A separate AWS account for `prod`, with retention and deletion protection on the data, and a manual approval step before deploying |
+| **Load testing** | Measure throughput and find the first bottleneck (likely the `sys-stripe-clearing` item or the hot account) |
+| **Multiple currencies** | Accounts in more than one currency, with conversions recorded as separate ledger entries |
